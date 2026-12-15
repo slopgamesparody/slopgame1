@@ -1,0 +1,716 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Slop Ape</title>
+<meta name="claude:search" content="Slop Ape is a deliberately terrible parody of arm-swinging ape horror games, playable in a VR headset or on a flat screen. You collect five scraps while an unscary box called Gary shuffles after you. It looks unfinished, with placeholder textures, seven-fingered hands and bad jokes.">
+<meta name="claude:viewport-fit-sides" content="cover">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Comic+Neue:wght@400;700&family=Courier+Prime&display=swap">
+<style>
+/* Layout: full-screen 3D view, one crooked menu card, small HUD pieces in the corners.
+   One fixed look on purpose: it should feel like an unfinished game. */
+:root{
+  color-scheme:dark;
+  --void:#141a12; --card:#dcd9c9; --ink:#15150f; --missing:#ff2bd6; --banana:#ffd93b; --text:#f5f2e3; --dead:#b4b2a6;
+  --display:"Comic Neue","Comic Sans MS",cursive; --mono:"Courier Prime","Courier New",monospace;
+}
+html,body{height:100%;margin:0}
+body{background:var(--void);color:var(--text);font-family:var(--display);overflow:hidden;
+  padding-left:max(16px, env(safe-area-inset-left,0px));padding-right:max(16px, env(safe-area-inset-right,0px))}
+[hidden]{display:none!important}
+#view{position:fixed;inset:0;width:100%;height:100%;display:block;touch-action:none}
+.screen{position:fixed;inset:0;z-index:3;display:flex;overflow:auto;background:rgba(20,26,18,.7);
+  padding:calc(12px + env(safe-area-inset-top,0px)) max(16px, env(safe-area-inset-right,0px)) calc(12px + env(safe-area-inset-bottom,0px)) max(16px, env(safe-area-inset-left,0px))}
+.card{margin:auto;box-sizing:border-box;width:100%;max-width:31rem;background:var(--card);color:var(--ink);
+  padding:22px;border:3px solid var(--ink);transform:rotate(-.6deg);display:flex;flex-direction:column;gap:12px}
+h1{margin:0;font-size:clamp(2.6rem,13vw,4.2rem);line-height:.95;text-shadow:4px 4px 0 var(--missing)}
+.card p{margin:0;font-size:1.05rem;line-height:1.35}
+.small{font-family:var(--mono);font-size:.85rem!important}
+.load{height:14px;border:2px solid var(--ink);background:var(--text)}
+.load i{display:block;height:100%;width:0;background:var(--missing)}
+.row{display:flex;flex-wrap:wrap;gap:10px}
+button{font:700 1.05rem var(--display);padding:10px 16px;border:3px solid var(--ink);background:var(--banana);color:var(--ink);cursor:pointer}
+button:disabled{background:var(--dead);cursor:not-allowed}
+button:focus-visible{outline:3px solid var(--missing);outline-offset:2px}
+.hud{position:fixed;z-index:2}
+#count{top:calc(12px + env(safe-area-inset-top,0px));left:max(16px, env(safe-area-inset-left,0px));font:1rem var(--mono);background:var(--ink);padding:6px 10px}
+#menuBtn{top:calc(12px + env(safe-area-inset-top,0px));right:max(16px, env(safe-area-inset-right,0px));font-size:.9rem;padding:5px 10px}
+#toast{left:50%;bottom:calc(92px + env(safe-area-inset-bottom,0px));transform:translateX(-50%) rotate(-.5deg);
+  width:max-content;max-width:min(30rem, calc(100% - 32px));box-sizing:border-box;text-align:center;
+  background:var(--card);color:var(--ink);border:3px solid var(--ink);padding:10px 14px;font-weight:700;font-size:1.15rem}
+#waddle{left:50%;transform:translateX(-50%);bottom:calc(20px + env(safe-area-inset-bottom,0px));user-select:none;-webkit-user-select:none;touch-action:none}
+</style>
+</head>
+<body>
+<canvas id="view" aria-label="Slop Ape game view"></canvas>
+
+<div class="hud" id="count" hidden>SCRAP 0/5</div>
+<button class="hud" id="menuBtn" hidden>Menu</button>
+<div class="hud" id="toast" role="status" hidden></div>
+<button class="hud" id="waddle" hidden>Hold to waddle</button>
+
+<div class="screen" id="menu">
+  <div class="card">
+    <h1>SLOP APE</h1>
+    <p><b>The Horror of the Ape.</b> Early Access (very early).</p>
+    <div class="load" aria-hidden="true"><i id="bar"></i></div>
+    <p class="small" id="loadText">Loading assets… 0%</p>
+    <p>Get 5 scraps, then leave through the door. Gary will follow you. He is not fast.</p>
+    <p class="small">Headset: put your hands on the floor and push back. Right stick turns.<br>
+    Keyboard: WASD to waddle, arrows to turn, or drag to look.<br>
+    Phone: drag to look, hold the button to waddle.</p>
+    <div class="row">
+      <button id="vrBtn" disabled>Checking for VR…</button>
+      <button id="flatBtn">Play on this screen (worse)</button>
+      <button id="soundBtn" aria-pressed="true">Sound: on</button>
+    </div>
+    <p class="small" id="vrNote" hidden></p>
+  </div>
+</div>
+
+<div class="screen" id="end" hidden>
+  <div class="card">
+    <h1 id="endTitle"></h1>
+    <p id="endBody"></p>
+    <p class="small" id="endCredit"></p>
+    <div class="row"><button id="againBtn">Play again (why)</button></div>
+  </div>
+</div>
+
+<script src="https://cdn.jsdelivr.net/npm/three@0.149.0/build/three.min.js"></script>
+<script>
+(() => {
+"use strict";
+const $ = id => document.getElementById(id);
+if (!window.THREE) { $('loadText').textContent = 'The 3D library did not load. Check your connection and reload.'; return; }
+
+/* ============================================================
+   WRITE YOUR OWN JOKES HERE. This can be the human-made part.
+   ============================================================ */
+const SCRIPT = {
+  signs: {
+    welcome: ['CERTAINLY!', 'Here is your scary forest:'],
+    lore:    ['[INSERT LORE HERE]'],
+    shop:    ['SHOP', 'Hat: 999,999 bananas', '(there are no bananas)'],
+    behind:  ['GREAT QUESTION!', 'The monster is behind you.'],
+    tree:    ['TREE', '(final version)'],
+  },
+  start: 'Find the scraps. Be afraid, or whatever.',
+  scraps: [
+    'Scrap 1 of 5. You feel nothing.',
+    'LEVEL UP! Level 2 is the same as level 1.',
+    'Achievement unlocked: Arms.',
+    'Enjoying the game? Rate us 5 bananas.',
+    'All scraps found. The EXIT is open. It is a door.',
+  ],
+  idle: [
+    'You hear a noise. It was the default noise.',
+    'NEW MONSTER UPDATE SOON!!!',
+    'As an ape, I cannot feel fear, but here are 5 tips for feeling it.',
+    'The atmosphere is very tense (source: this text).',
+    'Daily reward: nothing. Come back tomorrow for more.',
+    'Would you like me to make the forest scarier? (There is no button.)',
+  ],
+  locked: 'The door says no. It wants 5 scraps.',
+  boo: 'boo.',
+  sorry: 'Gary: sorry',
+  winTitle: 'YOU ESCAPED.',
+  winBody: 'Nothing happens. +1,000,000 XP. XP does nothing.',
+  credit: 'This parody was made with AI, quickly. It shows.',
+};
+
+/* ---------- renderer and scene ---------- */
+const canvas = $('view');
+let renderer;
+try { renderer = new THREE.WebGLRenderer({ canvas, antialias: true }); }
+catch (e) { $('loadText').textContent = 'This browser cannot draw 3D (WebGL is off).'; $('flatBtn').disabled = true; return; }
+renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.5));
+renderer.xr.enabled = true;
+
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0x141a12);
+scene.fog = new THREE.Fog(0x141a12, 8, 34);
+const camera = new THREE.PerspectiveCamera(70, 1, 0.05, 100);
+camera.rotation.order = 'YXZ';
+const rig = new THREE.Group();
+rig.add(camera);
+scene.add(rig);
+scene.add(new THREE.HemisphereLight(0xdfe8d0, 0x2a2418, 0.95));
+const sun = new THREE.DirectionalLight(0xffffff, 0.45);
+sun.position.set(3, 8, 4);
+scene.add(sun);
+
+function resize() {
+  if (renderer.xr.isPresenting) return;
+  const w = window.innerWidth, h = window.innerHeight;
+  renderer.setSize(w, h, false);
+  camera.aspect = w / h;
+  camera.updateProjectionMatrix();
+}
+window.addEventListener('resize', resize);
+resize();
+
+/* ---------- text drawn onto textures ---------- */
+const redraws = [];
+function drawText(ctx, w, h, lines, bg, fg, size) {
+  ctx.fillStyle = bg; ctx.fillRect(0, 0, w, h);
+  ctx.strokeStyle = fg; ctx.lineWidth = 10; ctx.strokeRect(5, 5, w - 10, h - 10);
+  let rows;
+  for (;;) {
+    ctx.font = `700 ${size}px "Comic Neue", "Comic Sans MS", cursive`;
+    rows = [];
+    for (const line of lines) {
+      let row = '';
+      for (const word of line.split(' ')) {
+        const next = row ? row + ' ' + word : word;
+        if (ctx.measureText(next).width > w - 40 && row) { rows.push(row); row = word; }
+        else row = next;
+      }
+      rows.push(row);
+    }
+    const fits = rows.length * size * 1.15 <= h - 24 && rows.every(r => ctx.measureText(r).width <= w - 32);
+    if (fits || size <= 14) break;
+    size -= 2;
+  }
+  ctx.fillStyle = fg; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+  rows.forEach((r, i) => ctx.fillText(r, w / 2, h / 2 + (i - (rows.length - 1) / 2) * size * 1.15));
+}
+function textPanel(lines, width, height, opts = {}) {
+  const { bg = '#dcd9c9', fg = '#15150f', size = 56, overlay = false } = opts;
+  const c = document.createElement('canvas');
+  c.width = 512; c.height = Math.round(512 * height / width);
+  const tex = new THREE.CanvasTexture(c);
+  const mat = new THREE.MeshBasicMaterial({ map: tex, side: THREE.DoubleSide, fog: !overlay, depthTest: !overlay, transparent: overlay });
+  const mesh = new THREE.Mesh(new THREE.PlaneGeometry(width, height), mat);
+  if (overlay) mesh.renderOrder = 999;
+  let current = lines;
+  const paint = () => { drawText(c.getContext('2d'), c.width, c.height, current, bg, fg, size); tex.needsUpdate = true; };
+  mesh.setText = next => { current = next; paint(); };
+  paint();
+  redraws.push(paint);
+  return mesh;
+}
+if (document.fonts && document.fonts.load) {
+  document.fonts.load('700 40px "Comic Neue"').then(() => redraws.forEach(f => f())).catch(() => {});
+}
+
+/* ---------- "assets" ---------- */
+function canvasTexture(size, paint, repeat) {
+  const c = document.createElement('canvas'); c.width = c.height = size;
+  paint(c.getContext('2d'), size);
+  const t = new THREE.CanvasTexture(c);
+  t.magFilter = THREE.NearestFilter;
+  if (repeat) { t.wrapS = t.wrapT = THREE.RepeatWrapping; t.repeat.set(repeat, repeat); }
+  return t;
+}
+const missingTex = canvasTexture(4, g => {
+  for (let x = 0; x < 4; x++) for (let y = 0; y < 4; y++) { g.fillStyle = (x + y) % 2 ? '#ff2bd6' : '#000'; g.fillRect(x, y, 1, 1); }
+});
+const groundTex = canvasTexture(256, (g, s) => {
+  g.fillStyle = '#3c4a2c'; g.fillRect(0, 0, s, s);
+  g.fillStyle = '#34412a'; g.fillRect(0, 0, s / 2, s / 2); g.fillRect(s / 2, s / 2, s / 2, s / 2);
+  g.fillStyle = '#77855f'; g.font = '13px monospace'; g.fillText('grass_FINAL_v2(1).png', 14, s / 2 + 40);
+}, 20);
+
+const lambert = color => new THREE.MeshLambertMaterial({ color });
+const M = {
+  trunk: lambert(0x6b4a2f), leaf: lambert(0x2f6b34), fur: lambert(0x5a3d29), beige: lambert(0xc9bfa5),
+  white: lambert(0xf2f2ec), black: lambert(0x0a0a0a), scrap: lambert(0xb9bfc4),
+  missing: new THREE.MeshBasicMaterial({ map: missingTex }),
+};
+function box(w, h, d, mat, x = 0, y = 0, z = 0, parent = scene) {
+  const m = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), mat);
+  m.position.set(x, y, z); parent.add(m); return m;
+}
+
+/* ---------- world ---------- */
+const CENTER = new THREE.Vector3(0, 0, -8);
+const RADIUS = 14;
+const ground = new THREE.Mesh(new THREE.PlaneGeometry(60, 60), new THREE.MeshLambertMaterial({ map: groundTex }));
+ground.rotation.x = -Math.PI / 2; ground.position.z = -8;
+scene.add(ground);
+
+const trunkGeo = new THREE.CylinderGeometry(0.18, 0.18, 1.6, 6);
+const leafGeo = new THREE.ConeGeometry(1, 2.2, 5);
+function tree(x, z, y = 0, flip = false) {
+  const t = new THREE.Group();
+  const trunk = new THREE.Mesh(trunkGeo, M.trunk); trunk.position.y = 0.8;
+  const leaf = new THREE.Mesh(leafGeo, M.leaf); leaf.position.y = 2.6;
+  t.add(trunk, leaf);
+  t.position.set(x, y, z);
+  if (flip) { t.rotation.z = Math.PI; t.position.y = 3.7; }
+  scene.add(t);
+}
+for (let i = 0; i < 40; i++) {               // the same tree, forty times
+  const a = i / 40 * Math.PI * 2;
+  tree(CENTER.x + Math.cos(a) * 15.4, CENTER.z + Math.sin(a) * 15.4);
+}
+tree(-3.2, -4.5); tree(-7, -8); tree(7, -7);
+tree(3.2, -11.6, 0.7);                        // floating
+tree(-4.5, -15, 0, true);                     // upside down
+
+function sign(lines, x, z, y = 1.15) {
+  const panel = textPanel(lines, 1.5, 0.85);
+  panel.position.set(x, y, z);
+  panel.lookAt(0, y, 2);
+  scene.add(panel);
+  box(0.08, y - 0.4, 0.08, M.trunk, x, (y - 0.4) / 2, z - 0.03);
+  return panel;
+}
+sign(SCRIPT.signs.welcome, -1.7, -2.6);
+sign(SCRIPT.signs.lore, -5, -7);
+sign(SCRIPT.signs.shop, 5.2, -5.5);
+sign(SCRIPT.signs.behind, -2.2, -11);
+sign(SCRIPT.signs.tree, 3.2, -10.4, 0.95);
+
+// crude self-portrait of the player
+const portrait = new THREE.Mesh(new THREE.PlaneGeometry(1.1, 1.1), new THREE.MeshBasicMaterial({ side: THREE.DoubleSide, map: canvasTexture(256, g => {
+  g.fillStyle = '#dcd9c9'; g.fillRect(0, 0, 256, 256);
+  g.fillStyle = '#5a3d29'; g.fillRect(52, 36, 152, 160);
+  g.fillStyle = '#b8936a'; g.fillRect(74, 92, 108, 90);
+  g.fillStyle = '#fff'; g.fillRect(82, 96, 38, 38); g.fillRect(148, 108, 20, 20);
+  g.fillStyle = '#000'; g.fillRect(104, 112, 10, 10); g.fillRect(150, 110, 8, 8); g.fillRect(76, 80, 100, 9);
+  g.fillRect(104, 158, 52, 6);
+  g.font = 'bold 26px sans-serif'; g.textAlign = 'center'; g.fillText('THIS IS YOU', 128, 232);
+}) }));
+portrait.position.set(1.8, 1.15, -2.7); portrait.lookAt(0, 1.15, 2); scene.add(portrait);
+box(0.08, 0.6, 0.08, M.trunk, 1.8, 0.3, -2.73);
+
+for (const [x, z] of [[-2.6, -8], [4.4, -13.5], [6.5, -3]]) {
+  box(0.7, 0.45, 0.6, M.missing, x, 0.22, z);
+  const tag = textPanel(['ROCK'], 0.45, 0.2); tag.position.set(x, 0.66, z); scene.add(tag);
+}
+
+/* ---------- door ---------- */
+const DOOR = new THREE.Vector3(0, 0, -18);
+box(0.25, 2.4, 0.25, M.trunk, -0.75, 1.2, DOOR.z);
+box(0.25, 2.4, 0.25, M.trunk, 0.75, 1.2, DOOR.z);
+box(1.75, 0.25, 0.25, M.trunk, 0, 2.5, DOOR.z);
+const doorPanel = box(1.25, 2.3, 0.08, M.missing, 0, 1.18, DOOR.z);
+const doorSign = textPanel(['EXIT (locked)'], 1.4, 0.4);
+doorSign.position.set(0, 2.9, DOOR.z + 0.15); scene.add(doorSign);
+
+/* ---------- scraps ---------- */
+const scraps = [[1.3, -4.6], [-4.2, -5.8], [4.6, -9], [-5.8, -12], [1.6, -15]].map(([x, z]) => {
+  const g = new THREE.Group();
+  const cube = box(0.26, 0.26, 0.26, M.scrap, 0, 0, 0, g);
+  const tag = textPanel(['SCRAP'], 0.45, 0.18); tag.position.y = 0.3; g.add(tag);
+  g.position.set(x, 0.5, z); scene.add(g);
+  return { g, cube, tag };
+});
+
+/* ---------- Gary ---------- */
+const gary = new THREE.Group();
+box(0.16, 0.55, 0.16, M.beige, -0.17, 0.28, 0, gary);
+box(0.16, 0.55, 0.16, M.beige, 0.17, 0.28, 0, gary);
+box(0.62, 0.85, 0.34, M.beige, 0, 0.97, 0, gary);
+box(1.8, 0.14, 0.14, M.beige, 0, 1.27, 0, gary);   // T-pose. no animation budget.
+box(0.54, 0.48, 0.44, M.beige, 0, 1.65, 0, gary);
+function eye(r, x, y) {
+  const white = new THREE.Mesh(new THREE.SphereGeometry(r, 10, 8), M.white); white.position.set(x, y, 0.24);
+  const pupil = new THREE.Mesh(new THREE.SphereGeometry(r * 0.4, 8, 6), M.black); pupil.position.set(0, 0, r);
+  white.add(pupil); gary.add(white); return { pupil, r };
+}
+const eyes = [eye(0.11, -0.12, 1.71), eye(0.065, 0.15, 1.63)];
+const garyTag = textPanel(['GARY (scary)'], 0.9, 0.26); garyTag.position.y = 2.15; gary.add(garyTag);
+scene.add(gary);
+
+/* ---------- hands (seven fingers each, naturally) ---------- */
+function makeHand() {
+  const h = new THREE.Group();
+  box(0.11, 0.05, 0.1, M.fur, 0, 0, 0, h);
+  for (let i = 0; i < 6; i++) box(0.014, 0.022, 0.075, M.fur, -0.05 + i * 0.02, 0, -0.085, h);
+  box(0.022, 0.022, 0.06, M.fur, 0.07, 0, -0.01, h).rotation.y = -0.7;
+  return h;
+}
+const flatHands = [-1, 1].map(s => { const h = makeHand(); h.position.set(s * 0.22, -0.24, -0.5); camera.add(h); return h; });
+const wrist = textPanel(['0/5'], 0.12, 0.06, { size: 190 });
+wrist.position.set(0, 0.08, 0); wrist.rotation.x = -0.6; wrist.visible = false;
+const vrHands = [0, 1].map(i => {
+  const grip = renderer.xr.getControllerGrip(i);
+  grip.add(makeHand());
+  rig.add(grip);
+  const hand = { grip, source: null, touching: false, anchor: new THREE.Vector3(), turnReady: true };
+  grip.addEventListener('connected', e => { hand.source = e.data; if (e.data && e.data.handedness === 'left') grip.add(wrist); });
+  grip.addEventListener('disconnected', () => { hand.source = null; hand.touching = false; });
+  grip.addEventListener('selectstart', () => { if (state.won && state.time - state.wonAt > 1.5) restart(); });
+  return hand;
+});
+
+/* ---------- sound ---------- */
+let audio = null, master = null, soundOn = true;
+function initAudio() {
+  const AC = window.AudioContext || window.webkitAudioContext;
+  if (!AC) return;
+  if (!audio) { audio = new AC(); master = audio.createGain(); master.gain.value = 0.12; master.connect(audio.destination); }
+  audio.resume().catch(() => {});
+}
+function tone(from, to, seconds, type, volume = 1, delay = 0) {
+  if (!audio || !soundOn) return;
+  const t = audio.currentTime + delay;
+  const o = audio.createOscillator(), g = audio.createGain();
+  o.type = type;
+  o.frequency.setValueAtTime(from, t);
+  o.frequency.exponentialRampToValueAtTime(to, t + seconds);
+  g.gain.setValueAtTime(volume, t);
+  g.gain.exponentialRampToValueAtTime(0.001, t + seconds);
+  o.connect(g); g.connect(master);
+  o.start(t); o.stop(t + seconds);
+}
+const squeak = () => tone(300 + Math.random() * 500, 90, 0.09, 'square', 0.35);
+const bwomp = () => tone(220, 55, 0.9, 'sawtooth', 0.8);
+const wrongDing = () => { tone(523, 523, 0.18, 'triangle'); tone(554, 540, 0.4, 'triangle', 1, 0.14); };
+
+/* ---------- messages ---------- */
+const vrPanel = textPanel([''], 0.95, 0.26, { size: 48, overlay: true });
+vrPanel.position.set(0, -0.24, -1.3); vrPanel.visible = false;
+camera.add(vrPanel);
+const winPanel = textPanel([''], 1.0, 0.75, { size: 46, overlay: true });   // bigger, so it is readable in a headset
+winPanel.position.set(0, -0.05, -1.3); winPanel.visible = false;
+camera.add(winPanel);
+const state = { playing: false, won: false, wonAt: 0, count: 0, time: 0, msgUntil: 0, nextIdle: 12, idle: 0, garyWait: 6, sorryAt: 0, lockedAt: -9 };
+function say(text, seconds = 4) {
+  state.msgUntil = state.time + seconds;
+  $('toast').textContent = text;
+  const vr = renderer.xr.isPresenting;
+  $('toast').hidden = vr;
+  vrPanel.visible = vr;
+  if (vr) vrPanel.setText([text]);
+}
+function updateCount() {
+  $('count').textContent = `SCRAP ${state.count}/5`;
+  wrist.setText([`${state.count}/5`]);
+}
+
+/* ---------- game flow ---------- */
+const START = new THREE.Vector3(0, 0, 1.5);
+const velocity = new THREE.Vector3();
+const vr = { frames: 0, restY: 0 };
+const look = { yaw: 0, pitch: 0 };
+function restart() {
+  Object.assign(state, { won: false, count: 0, time: 0, msgUntil: 0, nextIdle: 12, idle: 0, garyWait: 6, sorryAt: 0, lockedAt: -9 });
+  velocity.set(0, 0, 0);
+  rig.position.set(START.x, renderer.xr.isPresenting ? vr.restY : 0, START.z);
+  rig.rotation.set(0, 0, 0);
+  look.yaw = look.pitch = 0;
+  vrHands.forEach(h => h.touching = false);
+  scraps.forEach(s => s.g.visible = true);
+  doorPanel.visible = true;
+  doorSign.setText(['EXIT (locked)']);
+  gary.position.set(6, 0, -15);
+  $('end').hidden = true;
+  winPanel.visible = false;
+  updateCount();
+  say(SCRIPT.start);
+}
+function win() {
+  state.won = true; state.wonAt = state.time;
+  wrongDing();
+  if (renderer.xr.isPresenting) {
+    state.msgUntil = Infinity;
+    vrPanel.visible = false;
+    winPanel.setText([SCRIPT.winTitle, SCRIPT.winBody, SCRIPT.credit, 'Pull a trigger to play again.']);
+    winPanel.visible = true;
+  } else {
+    $('endTitle').textContent = SCRIPT.winTitle;
+    $('endBody').textContent = SCRIPT.winBody;
+    $('endCredit').textContent = SCRIPT.credit;
+    $('toast').hidden = true;
+    $('end').hidden = false;
+    $('againBtn').focus();
+  }
+}
+
+/* ---------- headset movement: push the floor, go the other way ---------- */
+const HAND_RADIUS = 0.07;
+const head = new THREE.Vector3();
+const tmp = new THREE.Vector3(), push = new THREE.Vector3(), UP = new THREE.Vector3(0, 1, 0);
+const playerPos = new THREE.Vector3();
+function vrStep(dt, frame) {
+  const space = renderer.xr.getReferenceSpace();
+  const pose = frame && space && frame.getViewerPose(space);
+  if (!pose) return;
+  head.copy(pose.transform.position);
+  if (vr.frames < 20) {                        // set eye height to "ape" (1 m)
+    vr.frames++;
+    vr.restY = THREE.MathUtils.clamp(1.0 - head.y, -1.2, 1.0);
+    rig.position.y = vr.restY;
+    return;
+  }
+  rig.updateMatrixWorld(true);
+
+  push.set(0, 0, 0);
+  let contacts = 0;
+  for (const h of vrHands) {
+    if (!h.source || !h.grip.visible) { h.touching = false; continue; }
+    tmp.copy(h.grip.position).applyMatrix4(rig.matrixWorld);
+    if (tmp.y < HAND_RADIUS) {
+      if (!h.touching) { h.touching = true; h.anchor.copy(tmp); squeak(); }
+      push.add(h.anchor).sub(tmp);
+      contacts++;
+    } else h.touching = false;
+  }
+  if (contacts) {
+    push.divideScalar(contacts);
+    rig.position.add(push);
+    tmp.copy(push).divideScalar(Math.max(dt, 0.001)).clampLength(0, 4.5);
+    velocity.lerp(tmp, 0.35);
+  } else {
+    velocity.y = Math.max(velocity.y - 9.8 * dt, -6);
+    rig.position.addScaledVector(velocity, dt);
+  }
+  velocity.y = Math.min(velocity.y, 3);
+  if (rig.position.y <= vr.restY) {
+    rig.position.y = vr.restY;
+    if (!contacts) {
+      velocity.y = 0;
+      const friction = Math.pow(0.02, dt);
+      velocity.x *= friction; velocity.z *= friction;
+    }
+  }
+
+  // snap turn (comfort)
+  for (const h of vrHands) {
+    const pad = h.source && h.source.handedness === 'right' && h.source.gamepad;
+    if (!pad) continue;
+    const x = pad.axes[2] || 0;
+    if (Math.abs(x) < 0.3) h.turnReady = true;
+    else if (Math.abs(x) > 0.7 && h.turnReady) {
+      h.turnReady = false;
+      rig.updateMatrixWorld(true);
+      tmp.copy(head).applyMatrix4(rig.matrixWorld);
+      const angle = x > 0 ? -Math.PI / 4 : Math.PI / 4;
+      const dx = rig.position.x - tmp.x, dz = rig.position.z - tmp.z;
+      const offset = new THREE.Vector3(dx, 0, dz).applyAxisAngle(UP, angle);
+      rig.position.x = tmp.x + offset.x; rig.position.z = tmp.z + offset.z;
+      rig.rotation.y += angle;
+      velocity.applyAxisAngle(UP, angle);
+      vrHands.forEach(o => o.touching = false);
+    }
+  }
+}
+
+/* ---------- flat screen movement ---------- */
+const keys = new Set();
+let waddling = false, bob = 0;
+const calm = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+window.addEventListener('keydown', e => {
+  if (!state.playing || state.won) return;
+  const k = e.key.toLowerCase();
+  if (['w', 'a', 's', 'd', 'arrowup', 'arrowdown', 'arrowleft', 'arrowright'].includes(k)) { keys.add(k); e.preventDefault(); }
+  if (k === 'escape') openMenu();
+});
+window.addEventListener('keyup', e => keys.delete(e.key.toLowerCase()));
+window.addEventListener('blur', () => { keys.clear(); waddling = false; });
+let drag = null;
+canvas.addEventListener('pointerdown', e => { drag = { id: e.pointerId, x: e.clientX, y: e.clientY }; try { canvas.setPointerCapture(e.pointerId); } catch (_) {} });
+canvas.addEventListener('pointermove', e => {
+  if (!drag || drag.id !== e.pointerId) return;
+  look.yaw -= (e.clientX - drag.x) * 0.005;
+  look.pitch = THREE.MathUtils.clamp(look.pitch - (e.clientY - drag.y) * 0.004, -1.2, 1.0);
+  drag.x = e.clientX; drag.y = e.clientY;
+});
+['pointerup', 'pointercancel'].forEach(n => canvas.addEventListener(n, () => drag = null));
+const waddleBtn = $('waddle');
+waddleBtn.addEventListener('pointerdown', e => { waddling = true; try { waddleBtn.setPointerCapture(e.pointerId); } catch (_) {} });
+['pointerup', 'pointercancel', 'lostpointercapture'].forEach(n => waddleBtn.addEventListener(n, () => waddling = false));
+waddleBtn.addEventListener('contextmenu', e => e.preventDefault());
+
+function flatStep(dt) {
+  const down = (...names) => names.some(n => keys.has(n)) ? 1 : 0;
+  look.yaw += (down('arrowleft') - down('arrowright')) * 1.8 * dt;
+  const fwd = Math.min(1, down('w', 'arrowup') + (waddling ? 1 : 0)) - down('s', 'arrowdown');
+  const side = down('d') - down('a');
+  const s = Math.sin(look.yaw), c = Math.cos(look.yaw);
+  rig.position.x += (-s * fwd + c * side) * 2.3 * dt;
+  rig.position.z += (-c * fwd - s * side) * 2.3 * dt;
+  if (fwd || side) {
+    const before = Math.floor(bob / Math.PI);
+    bob += dt * 8;
+    if (Math.floor(bob / Math.PI) !== before) squeak();
+  }
+  camera.position.set(0, 1.0 + (calm ? 0 : Math.abs(Math.sin(bob)) * 0.05), 0);
+  camera.rotation.set(look.pitch, look.yaw, 0);
+  flatHands.forEach((h, i) => h.position.y = -0.24 + Math.sin(bob + i * Math.PI) * 0.05);
+}
+
+/* ---------- rules ---------- */
+function findPlayer() {
+  rig.updateMatrixWorld(true);
+  if (renderer.xr.isPresenting) playerPos.copy(head).applyMatrix4(rig.matrixWorld);
+  else playerPos.copy(camera.position).applyMatrix4(rig.matrixWorld);
+  return playerPos;
+}
+const flatDistance = (a, b) => Math.hypot(a.x - b.x, a.z - b.z);
+function worldStep(dt) {
+  const inVR = renderer.xr.isPresenting;
+  if (inVR && vr.frames < 20) return;
+  state.time += dt;
+  let p = findPlayer();
+
+  const out = flatDistance(p, CENTER) - RADIUS;           // invisible wall
+  if (out > 0) {
+    const d = flatDistance(p, CENTER);
+    rig.position.x -= (p.x - CENTER.x) / d * out;
+    rig.position.z -= (p.z - CENTER.z) / d * out;
+    p = findPlayer();
+  }
+  if (state.msgUntil && state.time > state.msgUntil) { state.msgUntil = 0; $('toast').hidden = true; vrPanel.visible = false; }
+  if (state.won) return;
+
+  for (const s of scraps) {
+    if (!s.g.visible) continue;
+    let got = flatDistance(p, s.g.position) < (inVR ? 0.55 : 0.8);
+    if (inVR) for (const h of vrHands) {
+      if (h.source && tmp.copy(h.grip.position).applyMatrix4(rig.matrixWorld).distanceTo(s.g.position) < 0.35) got = true;
+    }
+    if (got) {
+      s.g.visible = false;
+      state.count++;
+      updateCount();
+      wrongDing();
+      say(SCRIPT.scraps[state.count - 1] || `Scrap ${state.count}.`);
+      if (state.count === scraps.length) { doorPanel.visible = false; doorSign.setText(['EXIT']); }
+    }
+  }
+
+  if (flatDistance(p, DOOR) < 1.0) {
+    if (state.count === scraps.length) return win();
+    if (state.time - state.lockedAt > 5) { state.lockedAt = state.time; say(SCRIPT.locked, 3); }
+  }
+
+  if (state.garyWait > 0) state.garyWait -= dt;
+  else {
+    tmp.set(p.x - gary.position.x, 0, p.z - gary.position.z);
+    const d = tmp.length();
+    if (d < 1.1) {
+      say(SCRIPT.boo, 1.6);
+      bwomp();
+      state.sorryAt = state.time + 1.8;
+      state.garyWait = 4;
+    } else gary.position.addScaledVector(tmp.normalize(), Math.min(d, 0.5 * dt));
+  }
+  if (state.sorryAt && state.time > state.sorryAt) {
+    state.sorryAt = 0;
+    say(SCRIPT.sorry, 2.5);
+    // shuffle off to the far side of the arena
+    const away = tmp.set(CENTER.x - p.x, 0, CENTER.z - p.z);
+    if (away.lengthSq() < 1) away.set(0, 0, -1);
+    gary.position.copy(CENTER).addScaledVector(away.normalize(), 11);
+    gary.position.y = 0;
+  }
+
+  if (state.time > state.nextIdle) {
+    state.nextIdle = state.time + 14;
+    if (!state.msgUntil) say(SCRIPT.idle[state.idle++ % SCRIPT.idle.length]);
+  }
+}
+
+function decorate(time) {
+  const p = findPlayer();
+  gary.lookAt(p.x, 0, p.z);
+  eyes.forEach((e, i) => e.pupil.position.set(Math.sin(time * (2.1 + i)) * e.r * 0.5, Math.cos(time * (3.3 - i)) * e.r * 0.5, e.r * 0.95));
+  for (const s of scraps) { s.cube.rotation.y = time; s.tag.lookAt(p.x, s.g.position.y + 0.3, p.z); }
+}
+
+let last = 0;
+renderer.setAnimationLoop((now, frame) => {
+  const dt = THREE.MathUtils.clamp((now - last) / 1000, 0, 0.05);
+  last = now;
+  if (state.playing) {
+    if (renderer.xr.isPresenting) { if (!state.won) vrStep(dt, frame); }
+    else if (!state.won) flatStep(dt);
+    worldStep(dt);
+    if (state.won) state.time += dt;
+  }
+  decorate(now / 1000);
+  renderer.render(scene, camera);
+});
+
+/* ---------- menus ---------- */
+function showHud(flat) {
+  $('menu').hidden = true;
+  $('count').hidden = $('menuBtn').hidden = !flat;
+  $('waddle').hidden = !(flat && window.matchMedia('(pointer: coarse)').matches);
+}
+function openMenu() {
+  state.playing = false;
+  keys.clear(); waddling = false;
+  ['count', 'menuBtn', 'toast', 'waddle', 'end'].forEach(id => $(id).hidden = true);
+  $('menu').hidden = false;
+}
+$('flatBtn').addEventListener('click', () => {
+  initAudio();
+  flatHands.forEach(h => h.visible = true);
+  showHud(true);
+  state.playing = true;
+  restart();
+});
+$('menuBtn').addEventListener('click', openMenu);
+$('againBtn').addEventListener('click', () => { restart(); document.activeElement.blur(); });
+$('soundBtn').addEventListener('click', () => {
+  soundOn = !soundOn;
+  $('soundBtn').textContent = 'Sound: ' + (soundOn ? 'on' : 'off');
+  $('soundBtn').setAttribute('aria-pressed', soundOn);
+});
+
+function noVR(why) {
+  $('vrBtn').textContent = 'VR not available here';
+  $('vrNote').textContent = why;
+  $('vrNote').hidden = false;
+}
+const needsHost = 'For headset play, put index.html on your own https web address and open that address in the headset browser.';
+if (navigator.xr && navigator.xr.isSessionSupported) {
+  navigator.xr.isSessionSupported('immersive-vr').then(ok => {
+    if (!ok) return noVR(needsHost);
+    $('vrBtn').textContent = 'Enter VR';
+    $('vrBtn').disabled = false;
+  }).catch(() => noVR(needsHost));
+} else noVR(needsHost);
+
+$('vrBtn').addEventListener('click', async () => {
+  initAudio();
+  try {
+    const session = await navigator.xr.requestSession('immersive-vr', { optionalFeatures: ['local-floor'] });
+    let spaceType = 'local-floor';
+    try { await session.requestReferenceSpace(spaceType); } catch (_) { spaceType = 'local'; }
+    renderer.xr.setReferenceSpaceType(spaceType);
+    session.addEventListener('end', () => {
+      vrPanel.visible = false; winPanel.visible = false; wrist.visible = false;
+      rig.position.set(0, 0, 0); rig.rotation.set(0, 0, 0);
+      openMenu();
+      setTimeout(resize, 100);
+    });
+    vr.frames = 0;
+    await renderer.xr.setSession(session);
+    flatHands.forEach(h => h.visible = false);
+    wrist.visible = true;
+    camera.rotation.set(0, 0, 0);
+    showHud(false);
+    state.playing = true;
+    restart();
+  } catch (e) {
+    noVR('VR could not start: ' + e.message);
+  }
+});
+
+/* ---------- the loading bar loads nothing ---------- */
+const t0 = performance.now();
+const loader = setInterval(() => {
+  const t = (performance.now() - t0) / 1000;
+  const pct = t < 1.2 ? Math.floor(99 * t / 1.2) : t < 3 ? 99 : 100;
+  $('bar').style.width = pct + '%';
+  $('loadText').textContent = pct < 100 ? `Loading assets… ${pct}%` : 'Done. Loaded 0 of 0 assets.';
+  if (pct === 100) clearInterval(loader);
+}, 60);
+
+gary.position.set(2.5, 0, -7);   // pose for the menu backdrop
+rig.position.copy(START);
+camera.position.set(0, 1, 0);
+
+window.slopApe = { state, rig, gary, scraps, renderer, vr };   // for testing and tinkering
+})();
+</script>
+</body>
+</html>
